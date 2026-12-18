@@ -37,6 +37,10 @@ the specified tolerance.
 - `pbeta`              — turbulent pressure coefficient (default: 1.0)
 - `convection`         — enable convection (default: true)
 - `stabilize_convection` — apply convection smoothing heuristic (default: false)
+- `damping_mode`       — `:uniform`: scale the whole ΔT by the strongest damping of all layers, so that the
+                         temperature gradients of the Newton step stay intact; `:layer`: damp the ΔT of every
+                         layer by itself, which makes a sawtooth in ∇ - ∇_ad in a convection zone that needs
+                         large corrections (dense, metal-poor dwarfs did not converge) (default: `:uniform`)
 - `solver`             — RT solver symbol: `:vef`, `:vef_full`, `:vef_mod`,
                          `:gustafsson`, `:approximate` (default: `:vef`)
 - `vef_mode`           — dT mode for VEF: `:boundary`, `:RE`, `:FC`, `:switch`
@@ -75,6 +79,7 @@ function atmosphere(;
         solver              = :vef,
         vef_mode            = :boundary,
         stabilize_convection = false,
+        damping_mode        = :uniform,
         convection          = true,
         kwargs...)
 
@@ -188,7 +193,7 @@ function atmosphere(;
                 end
             end
 
-            _apply_dT_damping!(atm, tcmxu_inv, damping, flux_err_max_curr, flux_err_max_prev)
+            _apply_dT_damping!(atm, tcmxu_inv, damping, flux_err_max_curr, flux_err_max_prev; mode=damping_mode)
 
             converged = evaluate_iteration!(
                 results, atm, iter, maxiter, F_target, T_eff, logg, eos, vef_mode;
@@ -350,15 +355,20 @@ function beam_transition_tau(atm, F_target; beam_tol=0.01, tau_max=2.0)
     min(log10(atm.tau[idx]), tau_max)
 end
 
-function _apply_dT_damping!(atm, tcmxu_inv, damping, flux_err_max_curr, flux_err_max_prev)
+function _apply_dT_damping!(atm, tcmxu_inv, damping, flux_err_max_curr, flux_err_max_prev; mode=:uniform)
    tcmxu_inv_loc = if flux_err_max_curr > flux_err_max_prev
         tcmxu_inv * 5.0
     else
         tcmxu_inv
     end
 
-    for i in eachindex(atm.dT)
-        atm.dT[i] = atm.dT[i] / sqrt(1.0 + (tcmxu_inv_loc * atm.dT[i] / atm.Temp[i])^2)
+    factor(i) = 1 / sqrt(1.0 + (tcmxu_inv_loc * atm.dT[i] / atm.Temp[i])^2)
+    if mode == :uniform
+        atm.dT .*= minimum(factor, eachindex(atm.dT))
+    else
+        for i in eachindex(atm.dT)
+            atm.dT[i] *= factor(i)
+        end
     end
 end
 
